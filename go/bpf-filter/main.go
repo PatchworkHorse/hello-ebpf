@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -13,49 +14,62 @@ import (
 )
 
 const hostInterface = "wlp0s20f3"
+const bpfELFPath = "target/bpfel-unknown-none/release/bpf-filter-ebpf"
+const bpfProgramName = "xdp_bpf_filter"
+
+const debugString = "Patchwork Horse"
+
+var bpfObjects struct {
+	Program   *ebpf.Program `ebpf:"xdp_bpf_filter"`
+	IpActions *ebpf.Map     `ebpf:"IP_ACTIONS"`
+}
+
+type XdpAction uint32
+
+const (
+	XdpDrop XdpAction = 1
+	XdpPass XdpAction = 2
+)
 
 func main() {
 	if err := rlimit.RemoveMemlock(); err != nil {
 		log.Fatalf("Failed to remove memlock rlimit %v", err)
 	}
 
-	bpfSpec, err := ebpf.LoadCollectionSpec("target/bpfel-unknown-none/release/hello-ebpf")
+	bpfSpec, err := ebpf.LoadCollectionSpec(bpfELFPath)
 	if err != nil {
 		log.Fatalf("failed to load eBPF ELF: %v", err)
 	}
 
-	var objects struct {
-		Program *ebpf.Program `ebpf:"xdp_hello"` // Public entrypoint
-	}
-
-	if err := bpfSpec.LoadAndAssign(&objects, nil); err != nil {
+	if err := bpfSpec.LoadAndAssign(&bpfObjects, nil); err != nil {
 		log.Fatalf("failed to load objects into kernel: %v", err)
 	}
-	defer objects.Program.Close()
 
-	// Resolve target interface (todo: What is our docker interface?)
+	defer bpfObjects.Program.Close()
+
+	if err := addIpFilter("192.168.1.49", XdpDrop); err != nil {
+		log.Fatalf("failed to add filter: %v", err)
+	}
+
 	iface, err := net.InterfaceByName(hostInterface)
 	if err != nil {
 		log.Fatalf("failed to find '%s' interface: %v", hostInterface, err)
 	}
 
-	// Attach XDP program to target
-
 	l, err := link.AttachXDP(link.XDPOptions{
 		Interface: iface.Index,
-		Program:   objects.Program,
+		Program:   bpfObjects.Program,
 	})
 
 	if err != nil {
-		log.Fatalf("failed to attach XDP program: %v", err)
+		log.Fatalf("failed to attach XDP program %s: %v", bpfProgramName, err)
 	}
 	defer l.Close()
 
-	log.Printf("Successfully loaded XDP program")
+	log.Printf("Successfully loaded XDP program %s", bpfProgramName)
 
 	go streamTrace()
 
-	// Let it run, ctrl+c to exit
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
@@ -64,7 +78,6 @@ func main() {
 }
 
 func streamTrace() {
-
 	tracePipe, err := os.Open("/sys/kernel/debug/tracing/trace_pipe")
 	if err != nil {
 		log.Printf("Warning: could not open trace_pipe (are you running as privileged?): %v", err)
@@ -77,8 +90,22 @@ func streamTrace() {
 	for {
 		n, err := tracePipe.Read(buf)
 		if err != nil {
-			return // Exits the background thread cleanly if the pipe closes
+			return
 		}
 		os.Stdout.Write(buf[:n])
 	}
+}
+
+func addIpFilter(ipStr string, action XdpAction) error {
+	ip, err := netip.ParseAddr(ipStr)
+	if err != nil {
+		return &net.ParseError{Type: "IP address", Text: ipStr}
+	}
+
+	key := ip.As16()
+	if err := bpfObjects.IpActions.Put(key, uint32(action)); err != nil {
+		return err
+	}
+
+	return nil
 }

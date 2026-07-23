@@ -1,4 +1,4 @@
-module go-loader
+module hello-loader
 
 go 1.26.4
 

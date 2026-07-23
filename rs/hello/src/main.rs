@@ -18,7 +18,6 @@ const IPV4_MIN_HDR_LEN: usize = 20;
 const IPV4_SRC_OFFSET: usize = 12;
 
 #[xdp]
-
 pub fn xdp_hello(ctx: XdpContext) -> u32 {
     let _ = parse_packet(&ctx);
     xdp_action::XDP_PASS
@@ -61,7 +60,6 @@ fn parse_packet(ctx: &XdpContext) -> Result<(), ()> {
         ))
     };
 
-    // Todo: fn/macro
     let o1 = ((src_ip >> 24) & 0xFF) as u8;
     let o2 = ((src_ip >> 16) & 0xFF) as u8;
     let o3 = ((src_ip >> 8) & 0xFF) as u8;
@@ -81,7 +79,7 @@ fn parse_packet(ctx: &XdpContext) -> Result<(), ()> {
 }
 
 #[cfg(not(test))]
-#[panic_handler] // (3)
+#[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     loop {}
 }

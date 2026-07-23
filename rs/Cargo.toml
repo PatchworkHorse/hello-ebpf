@@ -1,0 +1,3 @@
+[workspace]
+members = ["hello", "streaming", "bpf-filter"]
+resolver = "2"
